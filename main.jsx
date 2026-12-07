@@ -77,7 +77,7 @@ function App() {
   const [quota,setQuota] = useState({});
   const [orders,setOrders] = useState([]);
   const [userOrders,setUserOrders] = useState([]);
-  const [packageLimit,setPackageLimit] = useState(10);
+  const [packageLimit,setPackageLimit] = useState(20);
   const [paymentNote,setPaymentNote] = useState("");
   const [tab,setTab] = useState("reaction");
   const [busy,setBusy] = useState(false);
@@ -343,12 +343,12 @@ function App() {
         <div className="side-label">WORKSPACE</div>
         <button className={`nav-item ${tab==="reaction"?"active":""}`} onClick={()=>setTab("reaction")}><span>ϟ</span> Channel Reaction</button>
         <button className={`nav-item ${tab==="history"?"active":""}`} onClick={()=>setTab("history")}><span>◷</span> Request History</button>
-        <button className={`nav-item ${tab==="buy"?"active":""}`} onClick={()=>setTab("buy")}><span>＋</span> Beli Limit</button>
+        <button className={`nav-item ${tab==="buy"?"active":""}`} onClick={()=>setTab("buy")}><span>＋</span> Beli Coin</button>
 
         {user.role==="admin"&&<>
           <div className="side-label">MANAGEMENT</div>
           <button className={`nav-item ${tab==="users"?"active":""}`} onClick={()=>setTab("users")}><span>♙</span> User Management</button>
-          <button className={`nav-item ${tab==="orders"?"active":""}`} onClick={()=>setTab("orders")}><span>▤</span> Order Limit</button>
+          <button className={`nav-item ${tab==="orders"?"active":""}`} onClick={()=>setTab("orders")}><span>▤</span> Order Coin</button>
         </>}
 
         <div className="side-bottom">
@@ -517,22 +517,40 @@ function App() {
         {tab==="buy"&&
           <section className="panel table-panel">
             <div className="panel-head">
-              <div><div className="eyebrow">TOP UP LIMIT</div><h2>Beli Limit</h2></div>
+              <div><div className="eyebrow">TOP UP COIN</div><h2>Beli Coin</h2></div>
             </div>
 
             <div className="panel quota-panel">
               <div className="eyebrow">PEMBAYARAN DANA</div>
               <h2>083898785200</h2>
+              <button type="button" className="primary-btn" onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText("083898785200");
+                  flash("success", "Nomor DANA berhasil disalin.");
+                } catch {
+                  flash("error", "Gagal menyalin. Silakan salin nomor secara manual.");
+                }
+              }}>SALIN NOMOR DANA</button>
               <p>Transfer sesuai harga paket. Setelah transfer, masukkan nomor referensi atau catatan pembayaran di bawah.</p>
             </div>
 
             <form className="auth-form" onSubmit={createOrder}>
-              <label>Pilih Paket Limit</label>
-              <select value={packageLimit} onChange={e=>setPackageLimit(Number(e.target.value))}>
-                <option value={10}>10 Limit — Rp5.000</option>
-                <option value={25}>25 Limit — Rp10.000</option>
-                <option value={50}>50 Limit — Rp20.000</option>
-              </select>
+              <label>Pilih Paket Coin</label>
+              <div className="coin-package-grid">
+                {[[20,2000],[50,5000],[350,10000],[500,20000],[600,35000],[700,36000],[800,37000],[900,38000]].map(([coin,price]) => (
+                  <button type="button" key={coin}
+                    className={`coin-package ${packageLimit===coin?"selected":""}`}
+                    onClick={()=>setPackageLimit(coin)}>
+                    <strong>{coin} COIN</strong>
+                    <span>Rp{price.toLocaleString("id-ID")}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="panel quota-panel">
+                <div className="eyebrow">RINGKASAN PESANAN</div>
+                <h2>{packageLimit} COIN</h2>
+                <p>Total pembayaran: <strong>Rp{({20:2000,50:5000,350:10000,500:20000,600:35000,700:36000,800:37000,900:38000}[packageLimit] || 0).toLocaleString("id-ID")}</strong></p>
+              </div>
               <label>Catatan / Referensi Transfer</label>
               <input value={paymentNote} onChange={e=>setPaymentNote(e.target.value)} placeholder="Masukkan nomor referensi transfer" required minLength={3} maxLength={200}/>
               <button type="submit" className="primary-btn">Buat Pesanan</button>
@@ -544,7 +562,7 @@ function App() {
                 <thead><tr><th>PAKET</th><th>HARGA</th><th>REFERENSI</th><th>STATUS</th></tr></thead>
                 <tbody>{userOrders.map(o=>
                   <tr key={o.id}>
-                    <td>{o.package_limit} Limit</td>
+                    <td>{o.package_limit} Coin</td>
                     <td>Rp{o.price.toLocaleString("id-ID")}</td>
                     <td>{o.payment_note}</td>
                     <td><span className={`state ${o.status}`}>{o.status.toUpperCase()}</span></td>
@@ -558,7 +576,7 @@ function App() {
         {tab==="orders"&&user.role==="admin"&&
           <section className="panel table-panel">
             <div className="panel-head">
-              <div><div className="eyebrow">PAYMENT MANAGEMENT</div><h2>Order Limit</h2></div>
+              <div><div className="eyebrow">PAYMENT MANAGEMENT</div><h2>Order Coin</h2></div>
               <span className="admin-tag">ADMIN ONLY</span>
             </div>
             {orders.length ? <div className="table-wrap">
@@ -567,7 +585,7 @@ function App() {
                 <tbody>{orders.map(o=>
                   <tr key={o.id}>
                     <td>{o.email}</td>
-                    <td>{o.package_limit} Limit</td>
+                    <td>{o.package_limit} Coin</td>
                     <td>Rp{o.price.toLocaleString("id-ID")}</td>
                     <td>{o.payment_note}</td>
                     <td>{o.status.toUpperCase()}</td>

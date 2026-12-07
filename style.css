@@ -178,3 +178,47 @@
   .channel-actions { width: 100%; padding-left: 58px; }
   .auth-card { padding: 24px; }
 }
+
+/* RAFZHUY COIN PACKAGES */
+.coin-package-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.coin-package {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 17px 12px;
+  border: 1px solid #263651;
+  border-radius: 13px;
+  background: #0b1425;
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+  transition: .2s;
+}
+
+.coin-package strong {
+  color: #75ceff;
+  font-size: 17px;
+}
+
+.coin-package span {
+  color: #a9bad0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.coin-package.selected {
+  border: 2px solid #53c8ff;
+  background: #10243b;
+  box-shadow: 0 0 15px #35baff30;
+}
+
+@media (max-width: 380px) {
+  .coin-package-grid { gap: 8px; }
+  .coin-package { padding: 13px 9px; }
+}
