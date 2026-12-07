@@ -74,6 +74,11 @@ function App() {
   const [progressDraft,setProgressDraft] = useState("0");
   const [history,setHistory] = useState([]);
   const [users,setUsers] = useState([]);
+  const [quota,setQuota] = useState({});
+  const [orders,setOrders] = useState([]);
+  const [userOrders,setUserOrders] = useState([]);
+  const [packageLimit,setPackageLimit] = useState(10);
+  const [paymentNote,setPaymentNote] = useState("");
   const [tab,setTab] = useState("reaction");
   const [busy,setBusy] = useState(false);
   const [elapsed,setElapsed] = useState(0);
@@ -118,7 +123,10 @@ function App() {
   const refresh = async (t=token) => {
     const me = await api("/api/me",{},t);
     setUser(me.user);
-    setUsed(me.used);
+    setUsed(me.used || 0);
+    setQuota(me);
+    const ownOrders = await api("/api/orders",{},t);
+    setUserOrders(ownOrders.orders || []);
     const h = await api("/api/history",{},t);
     setHistory(h.history);
   const progress = await api("/api/progress", {}, t);
@@ -127,6 +135,8 @@ function App() {
     if (me.user.role === "admin") {
       const a = await api("/api/admin/users",{},t);
       setUsers(a.users);
+      const o = await api("/api/admin/orders",{},t);
+      setOrders(o.orders);
     }
   };
 
@@ -236,6 +246,35 @@ function App() {
     }
   };
 
+  const createOrder = async (e) => {
+    e.preventDefault();
+    try {
+      const result = await api("/api/orders", {
+        method: "POST",
+        body: JSON.stringify({ packageLimit, paymentNote })
+      }, token);
+      setPaymentNote("");
+      flash("success", result.message);
+      await refresh();
+      setTab("buy");
+    } catch (e) {
+      flash("error", e.message);
+    }
+  };
+
+  const reviewOrder = async (id, status) => {
+    try {
+      const result = await api(`/api/admin/orders/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status })
+      }, token);
+      flash("success", result.message);
+      await refresh();
+    } catch (e) {
+      flash("error", e.message);
+    }
+  };
+
   const logout = () => {
     localStorage.removeItem("raf_token");
     setToken("");
@@ -304,10 +343,12 @@ function App() {
         <div className="side-label">WORKSPACE</div>
         <button className={`nav-item ${tab==="reaction"?"active":""}`} onClick={()=>setTab("reaction")}><span>ϟ</span> Channel Reaction</button>
         <button className={`nav-item ${tab==="history"?"active":""}`} onClick={()=>setTab("history")}><span>◷</span> Request History</button>
+        <button className={`nav-item ${tab==="buy"?"active":""}`} onClick={()=>setTab("buy")}><span>＋</span> Beli Limit</button>
 
         {user.role==="admin"&&<>
           <div className="side-label">MANAGEMENT</div>
           <button className={`nav-item ${tab==="users"?"active":""}`} onClick={()=>setTab("users")}><span>♙</span> User Management</button>
+          <button className={`nav-item ${tab==="orders"?"active":""}`} onClick={()=>setTab("orders")}><span>▤</span> Order Limit</button>
         </>}
 
         <div className="side-bottom">
@@ -344,8 +385,8 @@ function App() {
           </div>
           <div className="stat">
             <small>DAILY REQUESTS</small>
-            <b>{user.vip?"∞":`${Math.max(0,2-used)} / 2`}</b>
-            <span>{user.vip?"NO DAILY LIMIT":"RESETS DAILY"}</span>
+            <b>{quota.unlimited?"∞":`${quota.freeRemaining || 0} gratis + ${quota.credits || 0} beli`}</b>
+            <span>{quota.unlimited?"NO DAILY LIMIT":quota.freeActive?"FREE DAY "+quota.day+" / 4":"PURCHASE REQUIRED"}</span>
           </div>
         </section>
 
@@ -420,7 +461,7 @@ function App() {
                   )}
                 </div>
 
-                <button className="primary full send-btn" disabled={busy||(!user.vip&&used>=2)||selectedEmojis.length===0}>
+                <button className="primary full send-btn" disabled={busy||(!quota.unlimited&&(quota.freeRemaining||0)+(quota.credits||0)<=0)||selectedEmojis.length===0}>
                   {busy?`PROCESSING… ${elapsed}s`:"OPEN CHANNEL POST"} <span>ϟ</span>
                 </button>
                 <div className="notice-line">⚠ Panel mencatat request dan membuka WhatsApp. Lu tetap perlu mengetuk emoji sendiri pada postingan.</div>
@@ -440,10 +481,10 @@ function App() {
 
               <div className="panel quota-panel">
                 <div className="eyebrow">DAILY QUOTA</div>
-                <div className="quota-number">{user.vip?"∞":`${used}/2`}</div>
-                <div className="quota-track"><i style={{width:user.vip?"100%":`${Math.min(100,used/2*100)}%`}}/></div>
-                <p>{user.vip?"VIP access is unlimited.":`${Math.max(0,2-used)} request tersisa hari ini.`}</p>
-                {!user.vip&&<span className="upgrade-tag">VIP ACCESS AVAILABLE</span>}
+                <div className="quota-number">{quota.unlimited?"∞":`${quota.freeRemaining || 0} gratis + ${quota.credits || 0} beli`}</div>
+                <div className="quota-track"><i style={{width:quota.unlimited?"100%":`${Math.min(100,((quota.freeRemaining||0)+(quota.credits||0))/Math.max(1,3+(quota.credits||0))*100)}%`}}/></div>
+                <p>{quota.unlimited?"Akses tanpa batas.":`${quota.freeRemaining || 0} limit gratis tersisa hari ini dan ${quota.credits || 0} limit pembelian.`}</p>
+                {!quota.unlimited&&<span className="upgrade-tag">BELI LIMIT TAMBAHAN</span>}
               </div>
             </div>
           </section>
@@ -470,6 +511,74 @@ function App() {
               </div>
               :<div className="empty">Belum ada request.</div>
             }
+          </section>
+        }
+
+        {tab==="buy"&&
+          <section className="panel table-panel">
+            <div className="panel-head">
+              <div><div className="eyebrow">TOP UP LIMIT</div><h2>Beli Limit</h2></div>
+            </div>
+
+            <div className="panel quota-panel">
+              <div className="eyebrow">PEMBAYARAN DANA</div>
+              <h2>083898785200</h2>
+              <p>Transfer sesuai harga paket. Setelah transfer, masukkan nomor referensi atau catatan pembayaran di bawah.</p>
+            </div>
+
+            <form className="auth-form" onSubmit={createOrder}>
+              <label>Pilih Paket Limit</label>
+              <select value={packageLimit} onChange={e=>setPackageLimit(Number(e.target.value))}>
+                <option value={10}>10 Limit — Rp5.000</option>
+                <option value={25}>25 Limit — Rp10.000</option>
+                <option value={50}>50 Limit — Rp20.000</option>
+              </select>
+              <label>Catatan / Referensi Transfer</label>
+              <input value={paymentNote} onChange={e=>setPaymentNote(e.target.value)} placeholder="Masukkan nomor referensi transfer" required minLength={3} maxLength={200}/>
+              <button type="submit" className="primary-btn">Buat Pesanan</button>
+            </form>
+
+            <div className="panel-head"><div><div className="eyebrow">YOUR TRANSACTIONS</div><h2>Pesanan Saya</h2></div></div>
+            {userOrders.length ? <div className="table-wrap">
+              <table>
+                <thead><tr><th>PAKET</th><th>HARGA</th><th>REFERENSI</th><th>STATUS</th></tr></thead>
+                <tbody>{userOrders.map(o=>
+                  <tr key={o.id}>
+                    <td>{o.package_limit} Limit</td>
+                    <td>Rp{o.price.toLocaleString("id-ID")}</td>
+                    <td>{o.payment_note}</td>
+                    <td><span className={`state ${o.status}`}>{o.status.toUpperCase()}</span></td>
+                  </tr>
+                )}</tbody>
+              </table>
+            </div> : <div className="empty">Belum ada pesanan.</div>}
+          </section>
+        }
+
+        {tab==="orders"&&user.role==="admin"&&
+          <section className="panel table-panel">
+            <div className="panel-head">
+              <div><div className="eyebrow">PAYMENT MANAGEMENT</div><h2>Order Limit</h2></div>
+              <span className="admin-tag">ADMIN ONLY</span>
+            </div>
+            {orders.length ? <div className="table-wrap">
+              <table>
+                <thead><tr><th>EMAIL</th><th>PAKET</th><th>HARGA</th><th>REFERENSI</th><th>STATUS</th><th>ACTION</th></tr></thead>
+                <tbody>{orders.map(o=>
+                  <tr key={o.id}>
+                    <td>{o.email}</td>
+                    <td>{o.package_limit} Limit</td>
+                    <td>Rp{o.price.toLocaleString("id-ID")}</td>
+                    <td>{o.payment_note}</td>
+                    <td>{o.status.toUpperCase()}</td>
+                    <td>{o.status==="pending" ? <>
+                      <button className="vip-toggle" onClick={()=>reviewOrder(o.id,"approved")}>SETUJUI</button>
+                      <button className="vip-toggle" onClick={()=>reviewOrder(o.id,"rejected")}>TOLAK</button>
+                    </> : "Selesai"}</td>
+                  </tr>
+                )}</tbody>
+              </table>
+            </div> : <div className="empty">Belum ada pesanan masuk.</div>}
           </section>
         }
 

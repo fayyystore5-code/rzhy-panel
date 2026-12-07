@@ -57,6 +57,28 @@ CREATE TABLE IF NOT EXISTS reaction_progress (
 INSERT OR IGNORE INTO reaction_progress(id,count) VALUES(1,0);
 `);
 
+
+// ===== Sistem pembelian limit =====
+const userColumns = db.pragma("table_info(users)");
+if (!userColumns.some(column => column.name === "credits")) {
+  db.exec("ALTER TABLE users ADD COLUMN credits INTEGER NOT NULL DEFAULT 0");
+}
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS limit_orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  package_limit INTEGER NOT NULL,
+  price INTEGER NOT NULL,
+  payment_method TEXT NOT NULL DEFAULT 'DANA',
+  payment_note TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  approved_at TEXT,
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+`);
+
 const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
 const adminPassword = process.env.ADMIN_PASSWORD;
 if (adminEmail && adminPassword) {
@@ -80,13 +102,13 @@ function makeToken(user) {
   return jwt.sign({ id: user.id, email: user.email, role: user.role }, JWT_SECRET, { expiresIn: "7d" });
 }
 function safeUser(user) {
-  return { id: user.id, email: user.email, role: user.role, vip: Boolean(user.vip) };
+  return { id: user.id, email: user.email, role: user.role, vip: Boolean(user.vip), credits: Number(user.credits || 0) };
 }
 function auth(req, res, next) {
   const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
   try {
     const payload = jwt.verify(token, JWT_SECRET);
-    const user = db.prepare("SELECT id,email,role,vip FROM users WHERE id=?").get(payload.id);
+    const user = db.prepare("SELECT id,email,role,vip,credits FROM users WHERE id=?").get(payload.id);
     if (!user) return res.status(401).json({ error: "Akun tidak ditemukan." });
     req.user = user;
     next();
@@ -117,11 +139,42 @@ app.post("/api/auth/login", async (req, res) => {
     return res.status(401).json({ error: "Email atau password salah." });
   res.json({ token: makeToken(user), user: safeUser(user) });
 });
-app.get("/api/me", auth, (req, res) => {
+function getQuota(user) {
+  const today = db.prepare("SELECT date('now','+7 hours') AS today").get().today;
+  const registered = db.prepare(
+    "SELECT date(created_at,'+7 hours') AS day FROM users WHERE id=?"
+  ).get(user.id).day;
+
+  const dayIndex = db.prepare(
+    "SELECT CAST(julianday(?) - julianday(?) AS INTEGER) AS n"
+  ).get(today, registered).n;
+
   const used = db.prepare(
-    "SELECT COUNT(*) n FROM requests WHERE user_id=? AND created_at >= datetime('now','-24 hours')"
-  ).get(req.user.id).n;
-  res.json({ user: safeUser(req.user), used, limit: req.user.vip ? null : 2 });
+    "SELECT COUNT(*) AS n FROM requests WHERE user_id=? AND date(created_at,'+7 hours')=? AND status='sent'"
+  ).get(user.id, today).n;
+
+  const isAdmin = user.role === "admin";
+  const isVip = Boolean(user.vip);
+  const freeActive = dayIndex >= 0 && dayIndex < 4;
+  const freeRemaining = freeActive ? Math.max(0, 3 - used) : 0;
+
+  return {
+    day: dayIndex + 1,
+    used,
+    freeRemaining,
+    credits: Number(user.credits || 0),
+    freeActive,
+    unlimited: isAdmin || isVip
+  };
+}
+
+app.get("/api/me", auth, (req, res) => {
+  const quota = getQuota(req.user);
+  res.json({
+    user: safeUser(req.user),
+    ...quota,
+    limit: quota.unlimited ? null : quota.freeRemaining + quota.credits
+  });
 });
 app.get("/api/history", auth, (req, res) => {
   const rows = db.prepare("SELECT recipient,message_id,emoji,status,detail,created_at FROM requests WHERE user_id=? ORDER BY id DESC LIMIT 30")
@@ -211,19 +264,31 @@ app.post("/api/reaction", auth, async (req, res) => {
   if (emojis.length < 1 || emojis.length > MAX_EMOJIS)
     return res.status(400).json({error:`Pilih 1 sampai ${MAX_EMOJIS} emoji yang valid.`});
 
-  // Kuota Free dicek juga di server (sebelumnya hanya di tampilan)
-  if (!req.user.vip) {
-    const used = db.prepare(
-      "SELECT COUNT(*) n FROM requests WHERE user_id=? AND created_at >= datetime('now','-24 hours')"
-    ).get(req.user.id).n;
-    if (used >= 2) return res.status(429).json({error:"Kuota harian Free sudah habis."});
+  let parsed;
+  try {
+    parsed = new URL(channelUrl);
+  } catch {
+    return res.status(400).json({error:"Link WhatsApp Channel tidak valid."});
+  }
+  if (!["whatsapp.com","www.whatsapp.com"].includes(parsed.hostname) ||
+      !parsed.pathname.startsWith("/channel/"))
+    return res.status(400).json({error:"Link WhatsApp Channel tidak valid."});
+
+  const quota = getQuota(req.user);
+  let chargedCredit = false;
+
+  if (!quota.unlimited && quota.freeRemaining <= 0) {
+    const debit = db.prepare(
+      "UPDATE users SET credits=credits-1 WHERE id=? AND credits>0"
+    ).run(req.user.id);
+
+    if (!debit.changes)
+      return res.status(429).json({error:"Limit gratis habis. Silakan beli limit terlebih dahulu."});
+
+    chargedCredit = true;
   }
 
   try {
-    const parsed = new URL(channelUrl);
-    if (!["whatsapp.com","www.whatsapp.com"].includes(parsed.hostname) ||
-        !parsed.pathname.startsWith("/channel/"))
-      return res.status(400).json({error:"Link WhatsApp Channel tidak valid."});
 
     // Koma dikirim APA ADANYA (bukan %2C). Hanya emoji-nya yang di-encode.
     // Request ini jalan di SERVER (Node), bukan di browser — endpoint & key tidak pernah dikirim ke client.
@@ -240,8 +305,10 @@ app.post("/api/reaction", auth, async (req, res) => {
 
     console.log(`[NEXA] HTTP ${status} dalam ${((Date.now() - started) / 1000).toFixed(1)}s | success=${data.result?.success === true}`);
 
-    if (status < 200 || status >= 300 || data.result?.success !== true)
+    if (status < 200 || status >= 300 || data.result?.success !== true) {
+      if (chargedCredit) db.prepare("UPDATE users SET credits=credits+1 WHERE id=?").run(req.user.id);
       return res.status(502).json({error:data.result?.message || "Nexa API gagal."});
+    }
 
     const detail = data.result?.message || "Permintaan reaction diterima Nexa.";
     db.prepare("INSERT INTO requests(user_id,recipient,message_id,emoji,status,detail) VALUES(?,?,?,?,?,?)")
@@ -249,6 +316,7 @@ app.post("/api/reaction", auth, async (req, res) => {
 
     return res.json({ok:true,message:detail,channelUrl,emojis,reaction:emojis.join(",")});
   } catch (error) {
+    if (chargedCredit) db.prepare("UPDATE users SET credits=credits+1 WHERE id=?").run(req.user.id);
     console.error("[NEXA] error:", error.code || error.name || "UNKNOWN");
     if (error.code === "NEXA_TIMEOUT")
       return res.status(504).json({error:`Server reaction tidak merespons dalam ${Math.round(NEXA_TIMEOUT_MS / 1000)} detik. Coba lagi.`});
@@ -280,7 +348,102 @@ app.patch("/api/admin/users/:id/vip", auth, adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
-const clientDistPath = path.resolve(__dirname, "../dist");
+
+// ===== Pembelian limit melalui DANA =====
+const limitPackages = {
+  10: 5000,
+  25: 10000,
+  50: 20000
+};
+
+app.get("/api/limit/packages", auth, (_req, res) => {
+  res.json({
+    dana: "083898785200",
+    packages: [
+      { limit: 10, price: 5000 },
+      { limit: 25, price: 10000 },
+      { limit: 50, price: 20000 }
+    ]
+  });
+});
+
+app.post("/api/orders", auth, (req, res) => {
+  const packageLimit = Number(req.body.packageLimit);
+  const paymentNote = String(req.body.paymentNote || "").trim().slice(0, 200);
+
+  if (!limitPackages[packageLimit])
+    return res.status(400).json({ error: "Paket limit tidak valid." });
+
+  if (paymentNote.length < 3)
+    return res.status(400).json({ error: "Isi catatan atau nomor referensi pembayaran." });
+
+  const result = db.prepare(
+    "INSERT INTO limit_orders(user_id,package_limit,price,payment_note) VALUES(?,?,?,?)"
+  ).run(req.user.id, packageLimit, limitPackages[packageLimit], paymentNote);
+
+  res.json({
+    ok: true,
+    orderId: result.lastInsertRowid,
+    message: "Pesanan dibuat. Silakan transfer DANA dan tunggu konfirmasi admin."
+  });
+});
+
+app.get("/api/orders", auth, (req, res) => {
+  const orders = db.prepare(
+    "SELECT id,package_limit,price,payment_method,payment_note,status,created_at,approved_at FROM limit_orders WHERE user_id=? ORDER BY id DESC LIMIT 30"
+  ).all(req.user.id);
+  res.json({ orders });
+});
+
+app.get("/api/admin/orders", auth, adminOnly, (_req, res) => {
+  const orders = db.prepare(
+    `SELECT o.id,o.user_id,u.email,o.package_limit,o.price,o.payment_method,
+            o.payment_note,o.status,o.created_at,o.approved_at
+     FROM limit_orders o JOIN users u ON u.id=o.user_id
+     ORDER BY o.id DESC LIMIT 100`
+  ).all();
+  res.json({ orders });
+});
+
+app.patch("/api/admin/orders/:id", auth, adminOnly, (req, res) => {
+  const status = String(req.body.status || "");
+  if (!["approved", "rejected"].includes(status))
+    return res.status(400).json({ error: "Status pesanan tidak valid." });
+
+  try {
+    const updateOrder = db.transaction(() => {
+      const order = db.prepare(
+        "SELECT id,user_id,package_limit,status FROM limit_orders WHERE id=?"
+      ).get(Number(req.params.id));
+
+      if (!order) throw new Error("NOT_FOUND");
+      if (order.status !== "pending") throw new Error("ALREADY_PROCESSED");
+
+      if (status === "approved") {
+        db.prepare("UPDATE users SET credits=credits+? WHERE id=?")
+          .run(order.package_limit, order.user_id);
+      }
+
+      db.prepare(
+        "UPDATE limit_orders SET status=?,approved_at=CURRENT_TIMESTAMP WHERE id=?"
+      ).run(status, order.id);
+    });
+
+    updateOrder();
+    res.json({ ok: true, message: status === "approved"
+      ? "Pembayaran disetujui dan limit ditambahkan."
+      : "Pesanan ditolak." });
+  } catch (error) {
+    if (error.message === "NOT_FOUND")
+      return res.status(404).json({ error: "Pesanan tidak ditemukan." });
+    if (error.message === "ALREADY_PROCESSED")
+      return res.status(409).json({ error: "Pesanan sudah diproses sebelumnya." });
+    console.error("[ORDER]", error.message);
+    return res.status(500).json({ error: "Gagal memproses pesanan." });
+  }
+});
+
+const clientDistPath = path.resolve(__dirname, "dist");
 app.use(express.static(clientDistPath));
 
 app.get("*", (req, res, next) => {
